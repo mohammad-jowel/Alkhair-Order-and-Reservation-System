@@ -139,7 +139,7 @@ Dashboard figures
 |---|---|---|
 | Public | Home | Restaurant intro, opening hours, one multimedia element (short looping video or CSS animation, muted, with a text fallback) |
 | Public | Menu | Items grouped by category, images, price, add-to-cart. Works with or without a table context |
-| Public | About and Contact | Confirmed Bandar Universiti, Parit Raja address, opening hours, and phone/WhatsApp contact details |
+| Public | About and Contact | Confirmed address: 10, jalan universiti 3, taman universiti, 86400 Parit Raja, Johor; opening hours; phone/WhatsApp: +60 11-3779 7509 |
 | Public | Login | Email and password |
 | Public | Register | Full name, email, phone, address, password with confirmation |
 | Customer | Cart and Checkout | Cart review, quantity update and remove, order type, address if delivery, payment method, payment simulation step |

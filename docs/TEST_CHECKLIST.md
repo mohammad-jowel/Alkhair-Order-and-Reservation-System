@@ -34,7 +34,7 @@ This checklist details manual test procedures for each of the 13 pages and end-t
 
 ### Page 3: About & Contact Page (`/about/`)
 - **Step 1**: Click "About & Contact" in navbar.
-- **Expected Result**: Displays the Alkhair story, confirmed Bandar Universiti, Parit Raja address, phone/WhatsApp contact, operating hours, and the Yemeni-building hero image.
+- **Expected Result**: Displays the Alkhair story, address (10, jalan universiti 3, taman universiti, 86400 Parit Raja, Johor), phone/WhatsApp (+60 11-3779 7509), operating hours, and the Yemeni-building hero image. The shared page footer shows the same address.
 
 ### Page 4: Login Page (`/accounts/login/`)
 - **Step 1**: Click "Login" in navbar.

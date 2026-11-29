@@ -221,7 +221,7 @@ python main/manage.py collectstatic --noinput
 
 Confirmed restaurant information:
 - **Operating Hours**: Daily, `11:00` to `23:00` in `settings.py` (`OPENING_TIME` and `CLOSING_TIME`).
-- **Contact Details & Address**: 8, Jalan Universiti 3, Bandar Universiti, Parit Raja, Johor Bahru 85400. Phone/WhatsApp: +60 11-6830 9514.
+- **Contact Details & Address**: 10, jalan universiti 3, taman universiti, 86400 Parit Raja, Johor. Phone/WhatsApp: +60 11-3779 7509.
 
 The following items should still be reviewed before launch:
 - **Menu Photos**: Add genuine food photographs to menu items through Manage Menu. A wide hero is generated from the supplied Yemeni building image for the home and About/Contact sections.

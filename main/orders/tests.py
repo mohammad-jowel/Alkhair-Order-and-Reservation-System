@@ -283,6 +283,11 @@ class OrdersTestCase(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Table #1')
         self.assertContains(response, 'Table QR')
+        self.assertContains(
+            response,
+            '10, jalan universiti 3, taman universiti, 86400 Parit Raja, Johor · Dine-in QR Menu Tent Cards',
+        )
+        self.assertNotContains(response, 'Bandar Universiti')
 
     def test_non_admin_cannot_access_manage_tables(self):
         """Customer is blocked with 403 from table QR management."""

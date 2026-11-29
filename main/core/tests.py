@@ -278,10 +278,17 @@ class CorePagesTestCase(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, 'core/about.html')
-        self.assertContains(response, '8, Jalan Universiti 3, Bandar Universiti')
-        self.assertContains(response, 'Parit Raja, Johor Bahru 85400')
-        self.assertContains(response, '+60 11-6830 9514')
-        self.assertContains(response, '011-6830 9514')
+        self.assertContains(
+            response,
+            '<p>10, jalan universiti 3, taman universiti,<br>86400 Parit Raja, Johor</p>',
+            html=True,
+        )
+        self.assertContains(
+            response,
+            '10, jalan universiti 3, taman universiti, 86400 Parit Raja, Johor',
+        )
+        self.assertContains(response, '+60 11-3779 7509', count=2)
+        self.assertNotContains(response, 'Bandar Universiti')
         self.assertContains(response, 'Daily from 11:00 AM – 11:00 PM')
         self.assertContains(response, 'img/alkhair-yemeni-building.webp')
         self.assertNotContains(response, 'contact@alkhair-restaurant.com')

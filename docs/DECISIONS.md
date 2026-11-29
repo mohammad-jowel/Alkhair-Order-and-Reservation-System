@@ -44,7 +44,7 @@ This document records technical decisions, assumptions, and design rationale for
 ## 5. Operating Hours and Contact Information
 
 - Confirmed restaurant hours are 11:00 AM – 11:00 PM (`OPENING_TIME = '11:00'`, `CLOSING_TIME = '23:00'`). Public pages render this shared configuration so displayed hours and reservation validation stay aligned.
-- Confirmed address: 8, Jalan Universiti 3, Bandar Universiti, Parit Raja, Johor Bahru 85400. Confirmed phone and WhatsApp: +60 11-6830 9514.
+- Confirmed address: 10, jalan universiti 3, taman universiti, 86400 Parit Raja, Johor. Confirmed phone and WhatsApp: +60 11-3779 7509.
 
 ---
 
