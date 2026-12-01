@@ -2,8 +2,10 @@
 
 You are building a Django web application for a university group project. It is submitted to two courses at the same time:
 
-- BIK11003 Database: marked on database design (ERD, normalization, join table) and a working front end and back end.
+- BIK11003 Database: marked on database design (ERD, relationships, join table) and a working front end and back end.
 - BIK20404 Web Development: marked on a working dynamic website (7 to 14 pages, CRUD, security, responsive design, database with 3 or more related tables, localhost deployment).
+
+Coursework scope: a formal normalization walkthrough is outside this project's report scope, following the lecturer's guidance for companies that do not provide raw data. Preserve the schema, ERD, relationships, join-table explanation, and constraints.
 
 The group members must be able to explain every part of this code to a lecturer. Write simple, readable code with short comments. Do not use clever abstractions.
 
@@ -14,7 +16,7 @@ An empty Django project already exists in this repository and has been pushed to
 1. Read this whole file before writing code.
 2. Inspect the repository first: Django version, project name, existing files. Use what is there. Do not recreate the project.
 3. Follow the schema in section 3 exactly. The ERD in the report is drawn from it. If you believe a schema change is truly necessary, make the smallest change and record it in `docs/DECISIONS.md` with the reason, and flag it in your final message.
-4. Do not add features that are not in this file. Out of scope: inventory, kitchen display, staff management, discounts, table occupancy, delivery-driver tracking, real payment processing.
+4. Do not add features that are not in this file. Out of scope: inventory, kitchen display, staff management, discounts, table occupancy, delivery-driver tracking, live payment processing and refunds. Stripe TEST-ONLY hosted Checkout is permitted as described below; no real money is transferred.
 5. Do not ask questions unless you are completely blocked. For any ambiguity, choose the simplest option and note it in `docs/DECISIONS.md`.
 6. Work in the phases of section 9, in order. Phases 1 to 7 are the core. Do not start phase 8 (QR dine-in) until the core works end to end.
 7. After each phase: run `python manage.py check`, run migrations, run the tests, run the server and exercise what you built, then commit with a clear message and push. Pull before you start. Never force push and never rewrite history.
@@ -48,7 +50,7 @@ Rules for these credentials:
 - Use `charset: utf8mb4` in the database `OPTIONS`.
 - Django's test runner will create and drop `test_project_alkhair` itself. Root already has permission for this.
 - If the connection fails, print a clear error that names the host, port and database, and check that the container is running. Do not change the credentials or fall back silently to SQLite on the local machine. The SQLite fallback is for the PythonAnywhere deployment only, and only when `DB_ENGINE=sqlite` is set in the environment.
-- Other allowed packages: `Pillow` (images), `qrcode[pil]` (QR codes), `python-dotenv` (environment file).
+- Other allowed packages: `Pillow` (images), `qrcode[pil]` (QR codes), `python-dotenv` (environment file), `stripe==17.1.0` (official SDK for test-only hosted Checkout).
 - Pin all versions in `requirements.txt`.
 - Time zone `Asia/Kuala_Lumpur`. Currency is Malaysian ringgit, shown as `RM 12.00`.
 
@@ -61,13 +63,13 @@ Create these apps (one per module):
 | `core` | Base template, Home, About and Contact, shared helpers | none |
 | `accounts` | Register, login, logout, profile, role checks | Account |
 | `menu` | Public menu, admin menu management | MenuCategory, MenuItem |
-| `orders` | Cart, checkout, payment simulation, order history, admin order management, restaurant tables and QR | RestaurantTable, Order, OrderItem |
+| `orders` | Cart, checkout, Stripe test-only payment, order history, admin order management, restaurant tables and QR | RestaurantTable, Order, OrderItem |
 | `reservations` | Customer bookings, admin management | Reservation |
 | `dashboard` | Admin dashboard views and queries | none |
 
 Shared files: `templates/base.html`, `static/css/style.css`, `static/js/main.js`.
 
-Settings: split into environment-driven values (`SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, database, `SITE_BASE_URL`). Provide `.env.example`. Add `.gitignore` entries for `.env`, `db.sqlite3`, `media/`, `venv/`, `__pycache__/`, `staticfiles/`.
+Settings: split into environment-driven values (`SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, database, `SITE_BASE_URL`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`). Stripe settings default to blank. Provide `.env.example` with blank Stripe secrets. Add `.gitignore` entries for `.env`, `db.sqlite3`, `media/`, `venv/`, `__pycache__/`, `staticfiles/`.
 
 ## 3. Database schema (must match exactly)
 
@@ -79,7 +81,7 @@ Use these exact table names (`Meta.db_table`) and primary key names (declare exp
 | `menu_category` | category_id (PK), category_name |
 | `menu_item` | item_id (PK), category_id (FK, PROTECT), item_name, description, price, image (optional), is_available |
 | `restaurant_table` | table_id (PK), table_number (unique), qr_token (unique), is_active |
-| `orders` | order_id (PK), account_id (FK, PROTECT), table_id (nullable FK), order_type, delivery_address (nullable), order_status, payment_method, payment_status, total_amount, order_date |
+| `orders` | order_id (PK), account_id (FK, PROTECT), table_id (nullable FK), order_type, delivery_address (nullable), order_status, payment_method, stripe_checkout_session_id (nullable, unique varchar(255)), payment_status, total_amount, order_date |
 | `order_item` | order_id (FK, CASCADE), item_id (FK, PROTECT), quantity, unit_price; one row per dish per order |
 | `reservation` | reservation_id (PK), account_id (FK), reservation_date, reservation_time, party_size, status, note |
 
@@ -88,12 +90,13 @@ Choice values:
 - `account.role`: `customer`, `admin`
 - `orders.order_type`: `delivery`, `takeaway`, `dine_in`
 - `orders.order_status`: `pending`, `preparing`, `ready`, `completed`, `cancelled`
-- `orders.payment_method`: `cash`, `sim_banking`, `sim_card`, `sim_ewallet`
+- `orders.payment_method`: `cash`, `stripe` (card), `stripe_fpx` (online banking) for new checkout; retain `sim_banking`, `sim_card`, `sim_ewallet` in the model for old order history/demo seeds only
 - `orders.payment_status`: `pending`, `paid`, `failed`, `not_required`
 - `reservation.status`: `pending`, `confirmed`, `rejected`, `cancelled`
 
 Notes:
 
+- `orders/0002_stripe_test_checkout.py` adds `stripe_checkout_session_id` and the `stripe` choice. This small schema deviation supports server-side session verification and is recorded in `docs/DECISIONS.md`; preserve old rows and apply the migration rather than resetting the database.
 - `order_item` is the join table between `orders` and `menu_item`. Implement the "one row per dish per order" rule with a `UniqueConstraint` on `(order, item)`. Do not use `CompositePrimaryKey` (it breaks the Django admin). The ERD still shows a composite key, so explain this in `docs/DECISIONS.md`.
 - `Account` is a custom user model based on `AbstractBaseUser` and `PermissionsMixin` (or `AbstractUser` with `username` removed). Set `USERNAME_FIELD = "email"`. Set `AUTH_USER_MODEL` before the first migration. If default user migrations were already applied to a local database, reset that local database.
 - `createsuperuser` must create an account with `role = "admin"`.
@@ -116,13 +119,19 @@ Orders
 - Copy each item's current price into `order_item.unit_price` at checkout.
 - `delivery`: `delivery_address` is required. `takeaway`: no address, no table. `dine_in`: a valid active table is required, taken from the session (see QR flow), and no address.
 - A new order starts with `order_status = pending`.
-- Admin moves `order_status` through `pending, preparing, ready, completed`, or sets `cancelled`. A customer may cancel only their own order while it is still `pending`.
+- Admin moves `order_status` through `pending, preparing, ready, completed`, or sets `cancelled`. A customer may cancel only their own order while it is still `pending`, subject to the Stripe safety rules below.
 - A cancelled order that was never paid gets `payment_status = not_required`.
 
-Payment (simulation only)
+Payment (Stripe TEST-ONLY hosted Checkout)
 - Cash: `payment_status` stays `pending`. The admin marks it `paid` in Manage Orders when cash is received.
-- Simulated methods (`sim_banking`, `sim_card`, `sim_ewallet`): after checkout the customer sees a payment step with a clear banner: "This is a demonstration. No real payment is made." There are two buttons, "Simulate successful payment" and "Simulate failed payment". They set `payment_status` to `paid` or `failed`. A failed payment lets the customer retry or switch to cash.
-- Never show or accept card numbers, CVV, banking passwords or OTPs. No real payment provider is contacted.
+- New checkout accepts `cash`, `stripe` (card), and `stripe_fpx` (online banking). Historical `sim_*` model values are for old records/demo seeds, never new customer choices. Remove the old `payment_simulation` route/view/template and local success/failure buttons.
+- The CSRF-protected Place Order POST saves a card/FPX order and redirects directly to server-created Stripe Checkout, without an intermediate payment page. Keep `/orders/payment/<order_id>/` for verified GET returns and a CSRF-protected POST retry from order details; plain GET redirects to order details and never starts Checkout. Use `StripeClient.v1.checkout.sessions`, `mode='payment'`, `ui_mode='hosted_page'`, and `allowed_payment_method_types=['card']` or `['fpx']` according to the saved choice. Show the test-only/no-real-money notice on the cart; FPX uses a Stripe test bank, never real bank credentials.
+- Send the frozen server-side `Order.total_amount` as integer MYR sen, in one consolidated line item with quantity one. Do not trust browser amounts, recalculate from later menu prices, or add promotions, automatic tax, or adaptive pricing.
+- Store the Checkout Session ID on the order. Create sessions idempotently, reuse an existing open session, and allow a new session after expiry. Return to the same payment URL with `?session_id={CHECKOUT_SESSION_ID}` or `?cancelled=1`. Leaving Checkout is not a failed payment or an order cancellation.
+- Retrieve the stored session before recording payment. Verify its ID, amount, `myr` currency, order reference and order/account metadata, `livemode=False`, and complete/paid state. Never trust a return URL or query parameter as proof. Repeated returns/webhooks must be safe.
+- `/orders/stripe/webhook/` verifies the raw request body and `Stripe-Signature` using the official SDK and `STRIPE_WEBHOOK_SECRET`. Handle `checkout.session.completed` and `checkout.session.expired` so payment can be recorded even without a browser return. This webhook is the only CSRF exemption; customer forms retain CSRF protection.
+- Accept only `sk_test_` or suitably permitted `rk_test_` API keys, reject live keys/sessions, and require no publishable key for the hosted redirect. The user adds their own secrets to local `.env` and restarts Django; never request, expose, generate, or commit those secrets. Missing configuration or Stripe errors leave the order unpaid. Do not collect or store card numbers, expiry dates, CVCs, banking passwords or OTPs in this application; test card entry happens only on Stripe's hosted page.
+- Before cancelling an unpaid Stripe order, expire its active Checkout Session. If the session cannot safely be expired/verified, do not cancel. Block customer cancellation after verified payment; live payments and refunds remain out of scope.
 - Keep `order_status` and `payment_status` separate.
 
 Reservations
@@ -142,8 +151,8 @@ Dashboard figures
 | Public | About and Contact | Confirmed address: 10, jalan universiti 3, taman universiti, 86400 Parit Raja, Johor; opening hours; phone/WhatsApp: +60 11-3779 7509 |
 | Public | Login | Email and password |
 | Public | Register | Full name, email, phone, address, password with confirmation |
-| Customer | Cart and Checkout | Cart review, quantity update and remove, order type, address if delivery, payment method, payment simulation step |
-| Customer | My Orders | List and detail with status and payment status, cancel if pending |
+| Customer | Cart and Checkout | Cart review, quantity update and remove, order type, address if delivery, cash or Stripe test-only hosted payment step |
+| Customer | My Orders | List and detail with status and payment status, cancel if pending and eligible under the Stripe safety rules |
 | Customer | Reservations | Booking form and list of own reservations |
 | Customer | My Profile | View and edit name, phone, address, change password |
 | Admin | Dashboard | See section 7 |
@@ -151,7 +160,7 @@ Dashboard figures
 | Admin | Manage Orders | List with filters by status and type, update statuses |
 | Admin | Manage Reservations | List with filters, confirm or reject |
 
-The payment simulation is a step inside Cart and Checkout, not an extra page. Keep the total at 13 pages.
+External Stripe test Checkout is a step inside the Cart and Checkout workflow, not an additional core page. The intermediate payment-summary page is removed. Keep the core page count at 13.
 
 Navigation: one consistent navigation system from `base.html`. It shows links appropriate to visitors, customers and admins, includes the table number badge when a table context is active, and collapses to a toggle menu on small screens. For logged-in administrators, use a focused admin sidebar ordered as Dashboard, Manage Menu, Manage Orders, Manage Reservations, and Table QR Codes; hide the public Home, Menu & Order, and About & Contact links in this admin navigation.
 
@@ -187,7 +196,7 @@ Include at least two queries that join three tables, and add a short comment abo
 ## 8. Security requirements
 
 - Passwords hashed by Django. Password validators enabled.
-- CSRF protection on every form. Never disable it.
+- CSRF protection on every customer/admin form, including the POST that starts Stripe Checkout. The only exception is `/orders/stripe/webhook/`, which must verify Stripe's signature with the official SDK on the raw body before processing any event. Never exempt customer payment or cancellation views.
 - ORM only. No raw SQL built from user input.
 - Validate and sanitize all input on the server with Django forms. Do not use `|safe` on user content. Limit field lengths.
 - Role checks on every admin view (a decorator such as `admin_required`) and ownership checks on every customer record.
@@ -231,8 +240,8 @@ Customer booking and list, cancel, Manage Reservations.
 - Show a table badge in the navigation bar, with a link to clear it.
 - Add an admin Table QR Codes page at `/orders/tables/` to list tables, create a table with a unique token, toggle active status, regenerate tokens, download QR PNGs, test the table link, and print branded table tent cards. QR previews may be generated in memory for the page; retain the management command for writing PNG files to `media/qr/`.
 
-**Phase 9: Payment simulation**
-As described in section 4. Clear "demonstration only" banner.
+**Phase 9: Stripe TEST-ONLY hosted Checkout**
+As described in section 4. Replace local simulation buttons with server-created hosted card and FPX test checkout, verified return and signed webhook, reusable/expiring sessions, and safe cancellation. Document user-managed local test credentials, migrations, server restart, Stripe CLI forwarding, and test-card/test-bank instructions in the README. Do not claim an external payment was tested unless it was actually exercised; mocked tests are separate.
 
 **Phase 10: Dashboard**
 As described in section 7, including default today-first metrics, quick and custom date filters, and CSV report download.
@@ -296,7 +305,7 @@ The following refinements are part of the current prototype and should be preser
 Keep these short and in plain language, because the group will use them to learn the code and to write the reports.
 
 - `README.md`: requirements, install, `.env` setup, MySQL setup, migrate, `seed_restaurant_demo`, `seed_customer_demo`, run, demo logins, generate QR codes, run tests, PythonAnywhere steps.
-- `docs/CODE_GUIDE.md`: for each app, what each file does and how the main flows work (register and login, ordering, QR dine-in, payment simulation, reservation, dashboard). Include how the join table `order_item` is used.
+- `docs/CODE_GUIDE.md`: for each app, what each file does and how the main flows work (register and login, ordering, QR dine-in, Stripe test-only payment and webhook, reservation, dashboard). Include how the join table `order_item` is used.
 - `docs/DECISIONS.md`: every assumption or deviation, with the reason.
 - `docs/TEST_CHECKLIST.md`: manual test steps for each page and flow, with expected results and a list of screenshots to take for the user manual.
 - `docs/SYSTEM_OVERVIEW.md`: a concise general explanation of the system, intended users, and main capabilities.

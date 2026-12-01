@@ -82,25 +82,27 @@ prototype/
   - `toggle_availability`: One-click button to make items active or inactive.
 
 ### App 4: `orders`
-- **Purpose**: Shopping cart, checkout, order fulfillment, QR table dine-in, and simulated payment.
+- **Purpose**: Shopping cart, checkout, order fulfillment, QR table dine-in, and Stripe test-only hosted payment.
 - `models.py`:
   - `RestaurantTable`: Dining table number (`table_number`), unique `qr_token`, and `is_active` status.
-  - `Order`: Customer order (`account_id`, `table_id`, `order_type`, `delivery_address`, `order_status`, `payment_method`, `payment_status`, `total_amount`, `order_date`).
+  - `Order`: Customer order (`account_id`, `table_id`, `order_type`, `delivery_address`, `order_status`, `payment_method`, `stripe_checkout_session_id`, `payment_status`, `total_amount`, `order_date`). The optional, unique session ID links the order to its server-created Stripe Checkout Session; cash and old orders may leave it `NULL`.
   - `OrderItem`: Join table between `orders` and `menu_item`.
 - `cart.py`:
   - Pure session-based cart (`request.session['cart']`). Cart data is NOT stored in the database.
   - `get_cart_details`: Re-reads item prices directly from MySQL to compute tamper-proof totals.
 - `forms.py`:
-  - `CheckoutForm`: Validates order type (`delivery`, `takeaway`, or `dine_in`), ensures delivery address is provided if delivery, and accepts simulated payment methods.
+  - `CheckoutForm`: Validates order type (`delivery`, `takeaway`, or `dine_in`), ensures delivery address is provided if delivery, and accepts `cash`, `stripe` (card), or `stripe_fpx` (online banking). The model's `sim_banking`, `sim_card`, and `sim_ewallet` values remain for historical orders/demo seeds only.
   - `OrderUpdateStatusForm`: Admin status update form.
   - `RestaurantTableForm`: Form to assign unique table numbers and create new dining tables with automatic QR token generation.
 - `views.py`:
   - `cart_view`: Displays cart dishes, allows updating quantities, and presents checkout options.
-  - `checkout`: Wraps order creation in `transaction.atomic()`, computes total from live database prices, copies current item price to `OrderItem.unit_price`, and saves order.
-  - `payment_simulation`: Demonstration gateway step for card, banking, and e-wallet payments.
+  - `checkout`: Wraps order creation in `transaction.atomic()`, computes total from live database prices, copies current item price to `OrderItem.unit_price`, and saves order. Place Order then starts Stripe directly for card/FPX; cash opens order details.
+  - `_start_stripe_checkout`: Shared row-locked session creation/reuse for Place Order and payment retry. A provider error preserves the saved unpaid order and redirects to its details.
+  - `payment`: `/orders/payment/<order_id>/` verifies the saved session on a GET return; plain GET redirects to the owning customer's order details. A CSRF-protected POST retries payment. It does not render an intermediate page.
+  - `stripe_webhook`: `/orders/stripe/webhook/` receives completed/expired sessions and verifies `Stripe-Signature` using the official SDK. This endpoint alone is CSRF-exempt and can record verified payment when the customer never returns.
   - `my_orders`: List of orders belonging to the logged-in customer.
   - `order_detail`: Full order breakdown (ownership enforced: other users' orders return 404).
-  - `cancel_order`: Allows customer to cancel pending orders. Unpaid cancelled orders get `payment_status = not_required`.
+  - `cancel_order`: Allows eligible pending-order cancellation. An active Stripe session must expire before an unpaid order is cancelled; verified paid Stripe orders cannot be cancelled by customers. Unpaid cancelled orders get `payment_status = not_required`.
   - `manage_orders`: Admin order dashboard with status/type filters and compact, aligned reset button.
   - `manage_tables`: Admin table QR dashboard displaying all tables with live Base64 QR previews, add table form, metrics, and print sheet.
   - `create_table`: Assigns table number, generates unique `qr_token`, and saves table.
@@ -111,6 +113,11 @@ prototype/
   - `clear_table`: Clears active table from session.
 - `management/commands/generate_table_qr.py`:
   - Generates PNG QR codes for tables and saves them to `media/qr/`.
+- `payments.py`: Shared test-key validation, server-created Checkout Sessions, and payment verification helpers using the pinned official `stripe==17.1.0` SDK (`StripeClient.v1.checkout.sessions`). The payment/cancellation views coordinate session retrieval and expiry. No card details or secret keys are sent through application forms or templates.
+- `migrations/0002_stripe_test_checkout.py`: Adds nullable, unique `stripe_checkout_session_id` (length 255) and the `stripe` choice without removing old orders or legacy choices.
+- `migrations/0003_stripe_fpx_payment.py`: Adds the separate `stripe_fpx` choice. `Order.is_stripe_payment` shares card/FPX verification and cancellation protections.
+- The intermediate `templates/orders/payment.html` and old `payment_simulation.html` are removed. Test-only notices are on the cart; order details contain a CSRF-protected payment-retry form. Payment entry is hosted on Stripe.
+- `test_payments.py`: SDK-mocked payment tests; run `python manage.py test orders` from `main/`. No Stripe credentials or remote transaction are required for these tests.
 
 ### App 5: `reservations`
 - **Purpose**: Table reservations for customers and booking confirmations for admins.
@@ -136,7 +143,7 @@ prototype/
 
 In relational database design (BIK11003), a customer order can contain multiple menu items, and a single menu item can appear across many customer orders. This is a **many-to-many (M:N)** relationship.
 
-To resolve this relationship into Third Normal Form (3NF), the join table `order_item` is introduced:
+The `order_item` join table resolves the many-to-many relationship between orders and menu items.
 
 ```
 [ orders ] (1) <────── (N) [ order_item ] (N) ──────> (1) [ menu_item ]
@@ -171,8 +178,8 @@ To resolve this relationship into Third Normal Form (3NF), the join table `order
    - Inserts row into `orders`.
    - Inserts rows into `order_item` copying current price into `unit_price`.
    - Clears `request.session['cart']`.
-7. If Cash: Redirects directly to `/orders/order/<id>/` with instructions to pay on delivery.
-8. If Simulated Payment: Redirects to `/orders/payment-simulation/<id>/`.
+7. If Cash: Redirects directly to `/orders/order/<id>/` with instructions to pay on delivery, pickup, or at the counter as appropriate. An administrator records cash receipt.
+8. If Stripe: Redirects to `/orders/payment/<order_id>/` for review before starting hosted test Checkout.
 
 ### Flow 3: QR Code Dine-in
 1. Customer sits at Table 4 and scans table QR code: `http://<ip>:8000/t/Lvjyjyspj9jhWR18fpr2_Q/`.
@@ -181,12 +188,16 @@ To resolve this relationship into Third Normal Form (3NF), the join table `order
 4. Redirects to `/menu/` with a welcome banner and table badge in navbar.
 5. At checkout, "Dine-in (Table #4)" is automatically selected and `table_id` is assigned to the `Order`. No delivery address is requested.
 
-### Flow 4: Simulated Payment
-1. Customer placing an order via `sim_banking`, `sim_card`, or `sim_ewallet` arrives at the simulation screen.
-2. An amber warning states: *"This is a demonstration. No real payment is made."*
-3. Clicking **"Simulate Successful Payment"** updates `payment_status = 'paid'`, keeping `order_status = 'pending'`.
-4. Clicking **"Simulate Failed Payment"** updates `payment_status = 'failed'` and displays options to retry or switch to cash.
-5. No credit card numbers, CVVs, or bank logins are ever accepted or stored.
+### Flow 4: Stripe TEST-ONLY Hosted Card or FPX Payment
+1. The CSRF-protected Place Order POST saves a new unpaid order with `payment_method='stripe'` (card) or `'stripe_fpx'` (online banking), clears the cart, and starts Stripe immediately. No intermediate payment page is displayed.
+2. The shared helper creates hosted Checkout (`mode='payment'`, `ui_mode='hosted_page'`) restricted to `allowed_payment_method_types=['card']` or `['fpx']`. The server converts the saved Decimal `Order.total_amount` to integer sen, sets currency `myr`, and sends one consolidated order line with quantity one. It supplies order/account metadata and the order reference, then stores the session ID. Browser-supplied prices are ignored; promotions, automatic tax, and adaptive pricing are disabled. A failed start returns to saved order details with a POST retry button, without recreating the order.
+3. The server redirects to Stripe's hosted page. Session creation is idempotent: an open session is reused; after expiry a new session may be created. Only `sk_test_`/`rk_test_` keys and non-live sessions are accepted. A publishable key and Stripe.js are not needed. The customer uses **test card details or an FPX test bank on Stripe only**; this app never collects card or banking credentials.
+4. Success returns to the same payment URL with `?session_id={CHECKOUT_SESSION_ID}`. The server retrieves the stored session and checks its ID, amount, `myr` currency, order reference, order/account metadata, and `livemode=False`. It marks `payment_status='paid'` only for a complete, paid session. A query parameter alone cannot prove payment. Fulfillment `order_status` is unchanged.
+5. The signed webhook at `/orders/stripe/webhook/` independently handles `checkout.session.completed` and `checkout.session.expired`. The official SDK verifies the raw body and `Stripe-Signature` against `STRIPE_WEBHOOK_SECRET` before processing. Completion uses the same payment checks, so closing the browser does not prevent payment recording. Repeated events or browser returns are safe.
+6. Leaving hosted Checkout returns with `?cancelled=1`; this is not a failed payment or an order cancellation. The order remains unpaid and can be retried. Declined test cards do not mark the order paid. Missing configuration or a provider error shows feedback without inventing a successful payment.
+7. Before cancelling an unpaid Stripe order, the server expires its active session so the old link cannot later accept payment. Customer cancellation is blocked after payment is verified. Live payments and refunds are not implemented.
+
+Setup: the user supplies `STRIPE_SECRET_KEY` and the Stripe CLI listener's `STRIPE_WEBHOOK_SECRET` in local `.env`, runs migrations, and restarts Django. Both default to blank; cash does not require Stripe. See the README for the exact local forwarding command and official test-card guidance. SDK-mocked tests are not evidence of a completed external test transaction.
 
 ### Flow 5: Table Reservation
 1. Customer visits `/reservations/`.

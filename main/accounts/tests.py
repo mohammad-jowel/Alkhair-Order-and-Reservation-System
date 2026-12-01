@@ -1,9 +1,21 @@
+from django.conf import settings
+from django.shortcuts import resolve_url
 from django.test import TestCase, Client
 from django.urls import reverse
 from accounts.models import Account
 
 
 class AccountsTestCase(TestCase):
+    def test_authentication_settings_resolve_to_registered_routes(self):
+        routes = {
+            'LOGIN_URL': 'accounts:login',
+            'LOGIN_REDIRECT_URL': 'core:home',
+            'LOGOUT_REDIRECT_URL': 'core:home',
+        }
+        for setting, route in routes.items():
+            with self.subTest(setting=setting):
+                self.assertEqual(resolve_url(getattr(settings, setting)), reverse(route))
+
     def setUp(self):
         self.client = Client()
         self.admin = Account.objects.create_superuser(

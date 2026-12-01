@@ -3,6 +3,8 @@
 -- Target: MySQL 8.0+
 -- Database: project_alkhair
 -- Generated for BIK11003 Database Coursework
+-- Updated to include orders migration 0002_stripe_test_checkout.
+-- For existing databases, use Django migrations rather than importing this DDL.
 -- ========================================================
 
 SET FOREIGN_KEY_CHECKS = 0;
@@ -69,12 +71,14 @@ CREATE TABLE `orders` (
   `delivery_address` longtext COLLATE utf8mb4_unicode_ci,
   `order_status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
   `payment_method` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `stripe_checkout_session_id` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `payment_status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
   `total_amount` decimal(10,2) NOT NULL,
   `order_date` datetime(6) NOT NULL,
   `account_id` int NOT NULL,
   `table_id` int DEFAULT NULL,
   PRIMARY KEY (`order_id`),
+  UNIQUE KEY `stripe_checkout_session_id` (`stripe_checkout_session_id`),
   KEY `orders_account_4fe38e_idx` (`account_id`),
   KEY `orders_table_i_50e4d9_idx` (`table_id`),
   KEY `orders_order_d_6e39a9_idx` (`order_date`),

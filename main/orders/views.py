@@ -4,6 +4,7 @@ import secrets
 from pathlib import Path
 from decimal import Decimal
 import qrcode
+import stripe
 from django.conf import settings
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth.decorators import login_required
@@ -11,13 +12,16 @@ from django.contrib import messages
 from django.db import transaction
 from django.db.models import Max
 from django.core.paginator import Paginator
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST, require_http_methods
 from accounts.decorators import admin_required
 from menu.models import MenuItem
 from .models import Order, OrderItem, RestaurantTable
 from .forms import CheckoutForm, OrderUpdateStatusForm, RestaurantTableForm
+from . import payments
 from .cart import (
     get_cart,
     add_to_cart,
@@ -199,8 +203,7 @@ def checkout(request):
             )
             return redirect('orders:order_detail', order_id=order.order_id)
         else:
-            # Simulated payment step
-            return redirect('orders:payment_simulation', order_id=order.order_id)
+            return _start_stripe_checkout(request, order)
     else:
         # Form error
         for error in form.errors.values():
@@ -208,35 +211,76 @@ def checkout(request):
         return redirect('orders:cart_view')
 
 
+def _start_stripe_checkout(request, order):
+    """Start payment from Place Order or the order detail's POST retry button."""
+    try:
+        with transaction.atomic():
+            order = get_object_or_404(
+                Order.objects.select_for_update(), pk=order.pk, account=request.user,
+            )
+            return_url = request.build_absolute_uri(reverse('orders:payment', args=[order.pk]))
+            checkout_url = payments.create_checkout_session(order, return_url)
+        if checkout_url is not None:
+            return HttpResponse(status=303, headers={'Location': checkout_url})
+    except (payments.PaymentError, stripe.StripeError):
+        messages.error(request, 'Unable to start Stripe test checkout. Your order is saved and remains unpaid. Please retry payment below.')
+    return redirect('orders:order_detail', order_id=order.pk)
+
+
 @login_required
-def payment_simulation(request, order_id):
-    """
-    Demonstration payment simulation step for online banking, card, and e-wallet.
-    Strictly simulated; no real payment credentials accepted or processed.
-    """
-    order = get_object_or_404(Order, order_id=order_id)
-    if not request.user.is_admin and order.account != request.user:
-        raise Http404("Order not found.")
-
+@require_http_methods(['GET', 'POST'])
+def payment(request, order_id):
+    """Verify Stripe returns or retry payment; there is no intermediate page."""
+    order = get_object_or_404(Order, order_id=order_id, account=request.user)
+    if request.method == 'GET' and request.GET.get('session_id'):
+        try:
+            with transaction.atomic():
+                order = Order.objects.select_for_update().get(pk=order.pk)
+                if request.GET['session_id'] != order.stripe_checkout_session_id:
+                    raise Http404('Checkout not found.')
+                session = payments.get_stripe_client().v1.checkout.sessions.retrieve(order.stripe_checkout_session_id).to_dict()
+                paid = payments.record_checkout_result(order, session)
+            if paid:
+                messages.success(request, 'Stripe test payment confirmed. No real money was charged.')
+            else:
+                messages.info(request, 'Stripe has not confirmed a successful payment. Your order remains unpaid.')
+            return redirect('orders:order_detail', order_id=order.pk)
+        except (payments.PaymentError, stripe.StripeError):
+            messages.error(request, 'Unable to verify the Stripe test payment. Please try again later.')
     if request.method == 'POST':
-        action = request.POST.get('simulation_result')
-        if action == 'success':
-            order.payment_status = 'paid'
-            order.save()
-            messages.success(request, f'Simulated payment of RM {order.total_amount:.2f} was successful! Your order is being prepared.')
-            return redirect('orders:order_detail', order_id=order.order_id)
-        elif action == 'fail':
-            order.payment_status = 'failed'
-            order.save()
-            messages.error(request, 'Simulated payment failed. You can retry or switch to cash.')
-        elif action == 'switch_to_cash':
-            order.payment_method = 'cash'
-            order.payment_status = 'pending'
-            order.save()
-            messages.info(request, 'Payment method switched to Cash. Please pay upon delivery or collection.')
-            return redirect('orders:order_detail', order_id=order.order_id)
+        return _start_stripe_checkout(request, order)
+    return redirect('orders:order_detail', order_id=order.pk)
 
-    return render(request, 'orders/payment_simulation.html', {'order': order})
+
+@csrf_exempt
+@require_POST
+def stripe_webhook(request):
+    """Only Stripe's signed server callback is exempt from browser CSRF checks."""
+    if not payments.stripe_configured() or not settings.STRIPE_WEBHOOK_SECRET:
+        return HttpResponse(status=503)
+    try:
+        event = stripe.Webhook.construct_event(
+            request.body,
+            request.headers.get('Stripe-Signature', ''),
+            settings.STRIPE_WEBHOOK_SECRET,
+        ).to_dict()
+    except (ValueError, stripe.SignatureVerificationError):
+        return HttpResponse(status=400)
+    if event.get('livemode') is not False:
+        return HttpResponse(status=400)
+    if event.get('type') not in ('checkout.session.completed', 'checkout.session.expired'):
+        return HttpResponse(status=200)
+    session = event['data']['object']
+    if session.get('object') != 'checkout.session' or not session.get('id', '').startswith('cs_test_'):
+        return HttpResponse(status=400)
+    try:
+        with transaction.atomic():
+            order = Order.objects.select_for_update().filter(stripe_checkout_session_id=session['id']).first()
+            if order is not None:
+                payments.record_checkout_result(order, session)
+    except payments.PaymentError:
+        return HttpResponse(status=400)
+    return HttpResponse(status=200)
 
 
 @login_required
@@ -260,14 +304,27 @@ def order_detail(request, order_id):
     if request.user.is_admin:
         status_form = OrderUpdateStatusForm(request.POST or None, instance=order)
         if request.method == 'POST':
-            if status_form.is_valid():
-                updated_order = status_form.save(commit=False)
-                if updated_order.order_status == 'cancelled' and updated_order.payment_status != 'paid':
-                    updated_order.payment_status = 'not_required'
-                updated_order.save()
-                messages.success(request, f'Order #{order.order_id} statuses updated.')
-                return redirect('orders:order_detail', order_id=order.order_id)
-            messages.error(request, 'Please choose valid order and payment statuses.')
+            try:
+                with transaction.atomic():
+                    order = Order.objects.select_for_update().get(pk=order.pk)
+                    if (order.is_stripe_payment and order.order_status == 'cancelled'
+                            and request.POST.get('order_status') != 'cancelled'):
+                        messages.error(request, 'Cancelled Stripe orders cannot change fulfillment status. Place a new order instead.')
+                        return redirect('orders:order_detail', order_id=order.pk)
+                    if request.POST.get('order_status') == 'cancelled' and not payments.close_checkout_for_cancellation(order):
+                        messages.error(request, 'This Stripe payment has completed. Cancellation and refunds are not supported here.')
+                        return redirect('orders:order_detail', order_id=order.pk)
+                    status_form = OrderUpdateStatusForm(request.POST, instance=order)
+                    if status_form.is_valid():
+                        updated_order = status_form.save(commit=False)
+                        if updated_order.order_status == 'cancelled' and updated_order.payment_status != 'paid':
+                            updated_order.payment_status = 'not_required'
+                        updated_order.save()
+                        messages.success(request, f'Order #{order.order_id} statuses updated.')
+                        return redirect('orders:order_detail', order_id=order.order_id)
+                messages.error(request, 'Please choose valid order and payment statuses.')
+            except (payments.PaymentError, stripe.StripeError):
+                messages.error(request, 'Unable to close Stripe checkout. The order was not cancelled; try again later.')
 
     order_items = order.items.select_related('item').all()
     context = {
@@ -288,18 +345,23 @@ def cancel_order(request, order_id):
     if request.method != 'POST':
         return redirect('orders:my_orders')
 
-    order = get_object_or_404(Order, order_id=order_id)
-    if not request.user.is_admin and order.account != request.user:
-        raise Http404("Order not found.")
-
-    if order.order_status == 'pending':
-        order.order_status = 'cancelled'
-        if order.payment_status != 'paid':
-            order.payment_status = 'not_required'
-        order.save()
-        messages.success(request, f'Order #{order.order_id} has been cancelled.')
-    else:
-        messages.error(request, f'Order #{order.order_id} cannot be cancelled because it is already {order.get_order_status_display().lower()}.')
+    try:
+        with transaction.atomic():
+            order = get_object_or_404(Order.objects.select_for_update(), order_id=order_id)
+            if not request.user.is_admin and order.account != request.user:
+                raise Http404("Order not found.")
+            if order.order_status != 'pending':
+                messages.error(request, f'Order #{order.order_id} cannot be cancelled because it is already {order.get_order_status_display().lower()}.')
+            elif not payments.close_checkout_for_cancellation(order):
+                messages.error(request, 'This Stripe payment has completed. Cancellation and refunds are not supported here.')
+            else:
+                order.order_status = 'cancelled'
+                if order.payment_status != 'paid':
+                    order.payment_status = 'not_required'
+                order.save(update_fields=['order_status', 'payment_status'])
+                messages.success(request, f'Order #{order.order_id} has been cancelled.')
+    except (payments.PaymentError, stripe.StripeError):
+        messages.error(request, 'Unable to close Stripe checkout. The order was not cancelled; try again later.')
 
     if request.user.is_admin:
         return redirect('orders:manage_orders')
@@ -335,20 +397,28 @@ def manage_orders(request):
     # Status update handler
     if request.method == 'POST':
         order_id = request.POST.get('order_id')
-        order = get_object_or_404(Order, order_id=order_id)
         new_status = request.POST.get('order_status')
         new_payment = request.POST.get('payment_status')
-
-        if new_status and new_status in dict(Order.ORDER_STATUS_CHOICES):
-            order.order_status = new_status
-            if new_status == 'cancelled' and order.payment_status != 'paid':
-                order.payment_status = 'not_required'
-
-        if new_payment and new_payment in dict(Order.PAYMENT_STATUS_CHOICES):
-            order.payment_status = new_payment
-
-        order.save()
-        messages.success(request, f'Order #{order.order_id} updated: {order.get_order_status_display()}, Payment: {order.get_payment_status_display()}.')
+        try:
+            with transaction.atomic():
+                order = get_object_or_404(Order.objects.select_for_update(), order_id=order_id)
+                if (order.is_stripe_payment and order.order_status == 'cancelled'
+                        and new_status and new_status != 'cancelled'):
+                    messages.error(request, 'Cancelled Stripe orders cannot change fulfillment status. Place a new order instead.')
+                    return redirect('orders:manage_orders')
+                if new_status == 'cancelled' and not payments.close_checkout_for_cancellation(order):
+                    messages.error(request, 'This Stripe payment has completed. Cancellation and refunds are not supported here.')
+                    return redirect('orders:manage_orders')
+                if new_status in dict(Order.ORDER_STATUS_CHOICES):
+                    order.order_status = new_status
+                if not order.is_stripe_payment and new_payment in dict(Order.PAYMENT_STATUS_CHOICES):
+                    order.payment_status = new_payment
+                if order.order_status == 'cancelled' and order.payment_status != 'paid':
+                    order.payment_status = 'not_required'
+                order.save(update_fields=['order_status', 'payment_status'])
+            messages.success(request, f'Order #{order.order_id} updated: {order.get_order_status_display()}, Payment: {order.get_payment_status_display()}.')
+        except (payments.PaymentError, stripe.StripeError):
+            messages.error(request, 'Unable to close Stripe checkout. The order was not cancelled; try again later.')
         return redirect('orders:manage_orders')
 
     # Keep the queue compact and predictable while allowing staff to browse history.

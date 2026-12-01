@@ -3,8 +3,8 @@
 A full-stack Django web application for Restoran Alkhair (Parit Raja, Batu Pahat, Johor), supporting online food ordering (delivery, takeaway, QR dine-in) and table reservations.
 
 Built for university coursework:
-- **BIK11003 Database**: Relational schema design, normalization (3NF), join tables, transaction-safe queries, ORM aggregation.
-- **BIK20404 Web Development**: Dynamic web application (13 pages, full CRUD, role-based access control, responsive Bootstrap 5 UI, session management, secure checkout, and simulated payment).
+- **BIK11003 Database**: Relational schema design, join tables, transaction-safe queries, ORM aggregation.
+- **BIK20404 Web Development**: Dynamic web application (13 core pages, full CRUD, role-based access control, responsive Bootstrap 5 UI, session management, secure checkout, and Stripe test-only hosted card payment).
 
 ---
 
@@ -61,6 +61,10 @@ DB_USER=[db_user]
 DB_PASSWORD=[db_password]
 DB_HOST=127.0.0.1
 DB_PORT=[db_port]
+
+# Optional Stripe TEST-ONLY payment setup; see below. Never commit keys.
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
 ```
 
 ### Step 5: Start MySQL
@@ -100,6 +104,30 @@ python main/manage.py runserver
 ```
 Visit `http://127.0.0.1:8000/` in your web browser.
 
+### Stripe TEST-ONLY hosted Checkout setup
+
+New orders offer **Cash**, **Credit / Debit Card (Stripe Test Mode)**, or **Online Banking / FPX (Stripe Test Mode)**. Cash works without Stripe keys. Stripe Checkout is an external, hosted test page: no real money is transferred. Never enter real cards or banking credentials into this application. Historical simulated banking/card/e-wallet labels remain in old orders and demo seeds only; the old simulation screen is removed.
+
+1. Install the pinned dependencies above (`stripe==17.1.0` is included). In your **local, uncommitted repository-root `.env`**, set `STRIPE_SECRET_KEY` to your own Stripe test secret (`sk_test_...`), or a test restricted key (`rk_test_...`) with the required Checkout permissions. Live keys are rejected. Do not paste secrets into chat or source files. A publishable key is **not needed** for the hosted redirect. Both Stripe settings default to blank; without a valid test key, the order is saved unpaid and its detail page offers a payment retry.
+2. Install the [Stripe CLI](https://docs.stripe.com/stripe-cli), then run these commands in a separate terminal using the same Stripe test account/environment as the secret key:
+   ```bash
+   stripe login
+   stripe listen --events checkout.session.completed,checkout.session.expired --forward-to localhost:8000/orders/stripe/webhook/
+   ```
+   Keep the listener running. Copy its `whsec_...` signing secret into `STRIPE_WEBHOOK_SECRET` in your local `.env`; use the listener's secret, not a different Dashboard endpoint's secret.
+3. Apply the new migration and **restart Django after changing either key**. From the repository root, with the virtual environment active:
+   ```bash
+   cd main
+   python manage.py migrate
+   python manage.py runserver
+   ```
+   Migration `orders/0002_stripe_test_checkout.py` adds the nullable, unique Checkout Session ID to existing orders. `orders/0003_stripe_fpx_payment.py` adds the separate `stripe_fpx` payment choice without changing existing orders. Keep the browser on `http://127.0.0.1:8000/` for this local demo; Stripe's return URL is built from the request host.
+4. Sign in as a customer, select the Stripe test card option, and click **Place Order**. The server saves the order and redirects directly to Stripe Checkout; there is no intermediate payment page. **Only on Stripe's hosted test page**, use `4242 4242 4242 4242`, a future expiry date, and any three-digit CVC. For a decline, use `4000 0000 0000 0002`. Never use real card details. If Checkout is cancelled or cannot start, the saved order detail page offers a CSRF-protected retry without placing another order. See [Stripe's official testing guide](https://docs.stripe.com/testing).
+5. A successful return includes `?session_id={CHECKOUT_SESSION_ID}`. The server retrieves the saved session and verifies its test mode, order/account identity, frozen MYR total, and complete/paid state before recording payment. The signed webhook also records success if the browser never returns. A return with `?cancelled=1` means the customer left Checkout, **not** that payment failed; the order remains unpaid and may be retried. An existing open session is reused; an expired session can be replaced.
+6. For online banking, choose **Online Banking / FPX (Stripe Test Mode)** on a new order. Stripe Checkout offers FPX instead of cards; choose a test bank and use the test authorization page to simulate success or failure. Never enter real bank credentials. If FPX is not offered for your Malaysian Stripe account, enable it under **Settings → Payment methods → Bank redirects → FPX** in the matching test environment; accept any terms yourself. Card and FPX orders use the same verified return, webhook, and safe-cancellation rules.
+
+Payment and fulfillment remain separate: successful test payment does not prepare or complete the order. Cancelling an unpaid Stripe order requires its active session to expire first. Customer cancellation of an already paid Stripe order is blocked; refunds and live payments are out of scope. See `docs/TEST_CHECKLIST.md` for return, webhook, retry, and cancellation checks. Local credentials and an end-to-end Stripe test transaction must be verified by the developer; documentation alone is not evidence that a payment was exercised.
+
 ---
 
 ## 3. Demonstration Accounts & Logins
@@ -119,12 +147,16 @@ Run `seed_restaurant_demo` for restaurant data and the admin account. Run `seed_
 
 ## 4. Running Automated Tests
 
-Run the complete 62-test automated test suite across all 6 applications:
+Run the suite from `main/`, the directory containing `manage.py`. From the repository root with the virtual environment active:
 ```bash
-python main/manage.py test core accounts menu orders reservations dashboard
+cd main
+python manage.py test core accounts menu orders reservations dashboard
+
+# Focused order and Stripe payment tests:
+python manage.py test orders
 ```
 
-All 62 tests execute against an isolated test database and verify:
+The tests use an isolated test database. Stripe payment tests mock the SDK; they do not require keys or make real Stripe transactions. Coverage includes:
 - Registration, password hashing, and generic login error handling
 - Role-based access control (`admin_required` blocking customers with 403)
 - Ownership security (customers receiving 404 on other customers' orders and bookings)
@@ -132,6 +164,10 @@ All 62 tests execute against an isolated test database and verify:
 - QR token validation, session persistence, and dine-in table assignment
 - Date, operating hours, and party size constraints on reservations
 - Deleting ordered menu items being blocked by database protection
+- Hosted Stripe session creation from the saved order total, repeat-start reuse, and verified payment returns
+- Signed webhook payment confirmation without a browser return and repeat event deliveries
+
+Also review the ownership, CSRF, invalid-session, expiry/retry, and safe cancellation checks in `docs/TEST_CHECKLIST.md` before the demo. Do not treat mocked tests as proof of a working external Checkout. Complete the test-only manual flow above with your own local credentials as a separate check.
 
 ---
 

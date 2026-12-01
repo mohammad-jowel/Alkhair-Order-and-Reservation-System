@@ -44,6 +44,8 @@ class Order(models.Model):
 
     PAYMENT_METHOD_CHOICES = [
         ('cash', 'Cash'),
+        ('stripe', 'Card (Stripe Test Mode)'),
+        ('stripe_fpx', 'Online Banking / FPX (Stripe Test Mode)'),
         ('sim_banking', 'Online Banking (Simulated)'),
         ('sim_card', 'Credit/Debit Card (Simulated)'),
         ('sim_ewallet', 'E-Wallet (Simulated)'),
@@ -79,6 +81,9 @@ class Order(models.Model):
         default='pending'
     )
     payment_method = models.CharField(max_length=20, choices=PAYMENT_METHOD_CHOICES)
+    stripe_checkout_session_id = models.CharField(
+        max_length=255, null=True, blank=True, unique=True,
+    )
     payment_status = models.CharField(
         max_length=20,
         choices=PAYMENT_STATUS_CHOICES,
@@ -100,6 +105,19 @@ class Order(models.Model):
 
     def __str__(self):
         return f"Order #{self.order_id} - {self.get_order_type_display()} (RM {self.total_amount:.2f})"
+
+    @property
+    def is_stripe_payment(self):
+        return self.payment_method in ('stripe', 'stripe_fpx')
+
+    @property
+    def can_pay_online(self):
+        return (
+            self.is_stripe_payment
+            and self.payment_status in ('pending', 'failed')
+            and self.order_status not in ('cancelled', 'completed')
+            and self.total_amount > 0
+        )
 
 
 class OrderItem(models.Model):

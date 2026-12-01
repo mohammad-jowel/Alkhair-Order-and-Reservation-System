@@ -21,9 +21,8 @@ class CheckoutForm(forms.Form):
 
     PAYMENT_METHOD_CHOICES = [
         ('cash', 'Cash (Pay on Delivery / Pickup / Counter)'),
-        ('sim_banking', 'Online Banking FPX (Simulated)'),
-        ('sim_card', 'Credit / Debit Card (Simulated)'),
-        ('sim_ewallet', 'E-Wallet Touch \'n Go / GrabPay (Simulated)'),
+        ('stripe', 'Credit / Debit Card (Stripe Test Mode)'),
+        ('stripe_fpx', 'Online Banking / FPX (Stripe Test Mode)'),
     ]
 
     order_type = forms.ChoiceField(
@@ -71,6 +70,12 @@ class CheckoutForm(forms.Form):
 
 class OrderUpdateStatusForm(forms.ModelForm):
     """Admin form to update order and payment statuses."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.is_stripe_payment:
+            self.fields['payment_status'].disabled = True
+            self.fields['payment_status'].help_text = 'Updated automatically by Stripe test checkout.'
+
     class Meta:
         model = Order
         fields = ['order_status', 'payment_status']

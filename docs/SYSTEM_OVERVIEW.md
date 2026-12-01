@@ -4,7 +4,7 @@
 
 The Alkhair Order and Reservation System is a web application for Restoran Alkhair in Parit Raja, Johor. It brings the restaurant's menu, customer ordering, table reservations, and day-to-day administrative tasks into one application. Customers use the public website to learn about the restaurant and make requests; restaurant administrators use a protected workspace to maintain information and respond to those requests.
 
-The application is a university project demonstration of a database-backed restaurant workflow. It is built with Django and presents pages through a responsive browser interface. Electronic payment is simulated for demonstration only; the system does not process real payments.
+The application is a university project demonstration of a database-backed restaurant workflow. It is built with Django and presents pages through a responsive browser interface. Card payments use Stripe's external hosted Checkout in **test mode only**; no real money is transferred. Cash remains available without Stripe setup.
 
 ## People who use the system
 
@@ -36,11 +36,13 @@ Customers add available dishes to a shopping cart. Cart contents are kept in the
 
 The server validates the cart and calculates the total using current menu prices during order creation. This prevents prices submitted by a browser from changing the amount charged in the record. Each order line keeps the price at the time of purchase, so later menu price edits do not rewrite order history. New orders start with a pending fulfillment status.
 
-### Payment demonstration
+### Payment demonstration: Stripe test-only Checkout
 
-Customers may select cash or one of the simulated electronic payment choices: online banking, card, or e-wallet. For a simulated method, the customer can mark the example transaction successful or failed. The page clearly states that no real payment is made. No card number, security code, bank password, or one-time passcode is collected. For cash, payment remains pending until an administrator records that cash was received.
+New orders offer **cash**, **card through Stripe Test Mode**, or **online banking through Stripe FPX Test Mode**. Clicking Place Order saves an online order and opens Stripe's hosted test page directly, without an intermediate payment page. The amount is created by the server from the frozen order total in Malaysian ringgit, not supplied by the browser. Use test card details or an FPX test bank on Stripe only; this application never collects card numbers, security codes, banking passwords, or OTPs. If Checkout is cancelled or unavailable, the saved order details provide a payment retry without creating another order. For cash, payment remains pending until an administrator records that cash was received.
 
-Payment status and order fulfillment status are tracked separately. For example, an order can be paid while it is still being prepared. Customers can cancel their own orders only while the order remains pending. An unpaid order that is cancelled is marked as not requiring payment.
+The server verifies the saved Stripe session before recording payment. A signed webhook can record a completed test payment even when the customer closes the browser instead of returning. Leaving Checkout does not itself mean payment failed, and an unpaid order can be retried. An existing open session is reused, while an expired session can be replaced. Historical simulated banking/card/e-wallet labels are retained only for old orders and demo data; the old simulation screen is no longer available.
+
+Payment status and order fulfillment status are tracked separately. For example, an order can be paid while it is still pending preparation. Customers can cancel eligible orders only while fulfillment remains pending. An active Stripe session must be expired before an unpaid order is cancelled, and customer cancellation of an already paid Stripe order is blocked. An unpaid cancelled order is marked as not requiring payment. Refunds and live payments are outside this demonstration.
 
 ### Reserving a table
 
@@ -69,7 +71,7 @@ The application uses a relational database to store:
 - **Accounts**: customer and administrator identity, contact information, role, and password hash.
 - **Menu categories and items**: dish grouping, description, current price, optional image, and availability.
 - **Restaurant tables**: table number, unique QR token, and active state.
-- **Orders**: customer, optional table, order method, delivery address where relevant, separate fulfillment and payment statuses, total, and date.
+- **Orders**: customer, optional table, order method, delivery address where relevant, separate fulfillment and payment statuses, total, date, and an optional unique Stripe Checkout Session ID for payment verification.
 - **Order items**: the dishes and quantities in each order, with a purchase-time unit-price snapshot.
 - **Reservations**: customer, requested date and time, party size, note, and status.
 
@@ -77,13 +79,13 @@ An order can contain many dishes, and a dish can appear in many orders. The orde
 
 ## Access, security, and interface
 
-Customers authenticate with an email address and password. Django handles password hashing, form validation, sessions, and CSRF protection. Administrative pages check the user's administrator role. Customer record pages enforce ownership so one customer cannot view or change another customer's orders or reservations.
+Customers authenticate with an email address and password. Django handles password hashing, form validation, sessions, and CSRF protection. Administrative pages check the user's administrator role. Customer record pages, including payment summaries, enforce ownership so one customer cannot view or change another customer's orders or reservations. All customer forms remain CSRF-protected; only the Stripe webhook is exempt, because it verifies Stripe's signature instead. Stripe secrets remain in local environment configuration, never in customer pages, and live keys/sessions are rejected.
 
 The site uses a shared responsive layout with a mobile-friendly navigation system, Bootstrap components, and custom restaurant styling. Django messages provide feedback after actions. Administrative navigation is focused on the management workspace, while visitors and customers receive links for their public and account tasks.
 
 ## Scope and limitations
 
-This project supports the coursework demonstration of restaurant ordering, reservations, relational database design, access control, and reporting. It does not connect to a real payment provider or provide inventory tracking, kitchen display, staff scheduling, discount management, table occupancy planning, or delivery-driver tracking. Menu images, contact information, opening hours, and some restaurant details may be placeholders that the group must verify and replace.
+This project supports the coursework demonstration of restaurant ordering, reservations, relational database design, access control, and reporting. It connects to Stripe only for test-only hosted card Checkout; it does not process live payments or refunds, or provide inventory tracking, kitchen display, staff scheduling, discount management, table occupancy planning, or delivery-driver tracking. Stripe test credentials, a webhook signing secret, migrations, and a server restart must be configured by the developer as described in the README. Automated mocked payment tests do not prove an external Checkout was completed. Menu images, contact information, opening hours, and some restaurant details may be placeholders that the group must verify and replace.
 
 ## Project context
 

@@ -23,6 +23,10 @@ ALLOWED_HOSTS = [h.strip() for h in os.environ.get('ALLOWED_HOSTS', '127.0.0.1,l
 
 SITE_BASE_URL = os.environ.get('SITE_BASE_URL', 'http://127.0.0.1:8000')
 
+# Hosted Stripe Checkout is test-only; secret keys never go into templates.
+STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '').strip()
+STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '').strip()
+
 # Restaurant operating hours confirmed by the restaurant's contact card.
 OPENING_TIME = os.environ.get('OPENING_TIME', '11:00')
 CLOSING_TIME = os.environ.get('CLOSING_TIME', '23:00')
@@ -77,9 +81,9 @@ WSGI_APPLICATION = 'main.wsgi.application'
 AUTH_USER_MODEL = 'accounts.Account'
 
 # Login / Logout routing
-LOGIN_URL = 'login'
-LOGIN_REDIRECT_URL = 'home'
-LOGOUT_REDIRECT_URL = 'home'
+LOGIN_URL = 'accounts:login'
+LOGIN_REDIRECT_URL = 'core:home'
+LOGOUT_REDIRECT_URL = 'core:home'
 
 # Database configuration
 DB_ENGINE = os.environ.get('DB_ENGINE', 'mysql').lower()

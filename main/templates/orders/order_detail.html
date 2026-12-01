@@ -28,12 +28,14 @@
                 <i class="bi bi-arrow-left me-1"></i> Back to Orders
             </a>
             {% if order.order_status == 'pending' %}
+                {% if not order.is_stripe_payment or order.payment_status != 'paid' %}
                 <form method="post" action="{% url 'orders:cancel_order' order.order_id %}" class="d-inline">
                     {% csrf_token %}
                     <button type="submit" class="btn btn-outline-danger btn-sm" data-confirm="Are you sure you want to cancel this order? This cannot be undone." data-confirm-title="Cancel Order" data-confirm-btn="Cancel Order">
                         <i class="bi bi-x-circle me-1"></i> Cancel Order
                     </button>
                 </form>
+                {% endif %}
             {% endif %}
         {% else %}
             <a href="{% url 'orders:manage_orders' %}" class="btn btn-outline-secondary btn-sm">
@@ -142,6 +144,7 @@
                     <div class="mb-3">
                         <label for="{{ status_form.payment_status.id_for_label }}" class="form-label small fw-semibold">Payment status</label>
                         {{ status_form.payment_status }}
+                        {% if status_form.payment_status.help_text %}<div class="form-text small">{{ status_form.payment_status.help_text }}</div>{% endif %}
                         {% for error in status_form.payment_status.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
                     </div>
                     {% if status_form.non_field_errors %}<div class="alert alert-danger py-2 small">{{ status_form.non_field_errors }}</div>{% endif %}
@@ -176,11 +179,12 @@
                     </div>
                 </div>
 
-                {% if order.payment_status == 'failed' and order.order_status == 'pending' %}
-                    <div class="alert alert-danger small p-2 mb-0">
-                        Payment failed. 
-                        <a href="{% url 'orders:payment_simulation' order.order_id %}" class="alert-link fw-bold">Retry or Switch to Cash</a>.
-                    </div>
+                {% if order.can_pay_online and not user.is_admin %}
+                    <p class="small text-muted">Stripe test mode only. No real money is charged.</p>
+                    <form method="post" action="{% url 'orders:payment' order.order_id %}">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-primary w-100">Continue to test payment</button>
+                    </form>
                 {% endif %}
             </div>
         </div>

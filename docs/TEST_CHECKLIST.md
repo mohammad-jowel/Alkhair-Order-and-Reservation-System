@@ -1,6 +1,6 @@
 # Alkhair Order and Reservation System — Manual Test Checklist & Screenshot Guide
 
-This checklist details manual test procedures for each of the 13 pages and end-to-end user flows. It includes expected outcomes and a structured list of screenshots needed for the user manual and academic project report.
+This checklist details manual test procedures for the core pages, additional admin tools, and end-to-end user flows. It includes expected outcomes and a structured list of screenshots needed for the user manual and academic project report. These are checks to perform, not a record of completed tests. The Stripe flow requires the developer's own local test credentials; no external payment verification is claimed here.
 
 ---
 
@@ -9,12 +9,12 @@ This checklist details manual test procedures for each of the 13 pages and end-t
 | Account | Email | Password | Role |
 |---|---|---|---|
 | Demo Admin | `admin@gmail.com` | `Admin1234!` | Administrator |
-| Customer 1 | `customer1@gmail.com` | `Customer1234!` | Registered Customer |
-| Customer 2 | `customer2@gmail.com` | `Customer1234!` | Registered Customer |
+| Customer 1 | `customer1@demo.com` | `Customer1234!` | Registered Customer |
+| Customer 2 | `customer2@demo.com` | `Customer1234!` | Registered Customer |
 
 ---
 
-## 2. Page-by-Page Test Steps (13 Pages)
+## 2. Page-by-Page Test Steps
 
 ### Page 1: Home Page (`/`)
 - **Step 1**: Visit `http://127.0.0.1:8000/`.
@@ -41,7 +41,7 @@ This checklist details manual test procedures for each of the 13 pages and end-t
 - **Expected Result**: Sign In form with email and password fields.
 - **Step 2**: Input invalid credentials (`wrong@gmail.com` / `WrongPass123`).
 - **Expected Result**: Form re-renders with generic error: *"Invalid email or password. Please check your credentials."*
-- **Step 3**: Input `customer1@gmail.com` / `Customer1234!`.
+- **Step 3**: Input `customer1@demo.com` / `Customer1234!`.
 - **Expected Result**: Successfully logs in. Navbar displays customer name dropdown and cart badge.
 
 ### Page 5: Register Page (`/accounts/register/`)
@@ -58,24 +58,41 @@ This checklist details manual test procedures for each of the 13 pages and end-t
 - **Expected Result**: Table displays dishes with unit prices and subtotals (RM 20.00 + RM 10.00 = RM 30.00).
 - **Step 3**: Use "+" button to increase french fries to 3 portions and click update.
 - **Expected Result**: Total amount recalculates automatically on server to RM 35.00.
+- **Payment choices**: Cash, Credit / Debit Card (Stripe Test Mode), and Online Banking / FPX (Stripe Test Mode) appear. Simulated banking, card, and e-wallet are not available for new orders; old seeded/history labels may still be displayed.
 - **Step 4 (Delivery)**: Select "Delivery" and leave address blank. Click "Place Order".
 - **Expected Result**: Blocked with error: *"Delivery address is required for delivery orders."*
 - **Step 5 (Checkout with Cash)**: Enter delivery address `"No. 12 Jalan Universiti"`, select "Cash", click "Place Order".
 - **Expected Result**: Cart emptied. Success alert: *"Order #X placed successfully! Please pay RM 35.00 in cash upon receiving your order."* Navigates to Order Detail.
 
-### Page 7: Payment Simulation Step (`/orders/payment-simulation/<id>/`)
-- **Step 1**: Add an item to cart and select "Online Banking FPX (Simulated)". Place Order.
-- **Expected Result**: Redirects to `/orders/payment-simulation/<id>/`. Amber demonstration banner is visible: *"This is a demonstration. No real payment is made."*
-- **Step 2**: Click "Simulate Failed Payment".
-- **Expected Result**: Payment status marked "Failed". Option to retry or switch to cash appears.
-- **Step 3**: Click "Simulate Successful Payment".
-- **Expected Result**: Payment status marked "Paid". Redirects to order detail.
+### Page 7: Stripe TEST-ONLY Hosted Checkout (started by Place Order)
+
+**Prerequisites**: Follow the README's Stripe setup: install dependencies, set your own test `STRIPE_SECRET_KEY` in local `.env`, apply `orders/0002_stripe_test_checkout.py`, run `stripe login` and the documented listener, copy its `whsec_...` value into local `STRIPE_WEBHOOK_SECRET`, then restart Django. Keep Django and the listener running. No publishable key is needed. Never use live credentials or real card details, and never include secrets in screenshots.
+
+1. **Place Order**: Sign in as Customer 1, select **Credit / Debit Card (Stripe Test Mode)** or **Online Banking / FPX (Stripe Test Mode)** in the cart, and note the total and test-only notice. Clicking Place Order must save the order and redirect directly to Stripe. The intermediate "Complete your test payment" page must not appear. No card-entry fields or simulation buttons appear in this application.
+2. **Hosted Checkout and retry**: Expect Stripe's hosted test page with cards for a card order or FPX for an online-banking order, and the saved MYR total. The database order stores the Checkout Session ID. If Checkout is cancelled or cannot start, expect saved order details with a POST retry button. Retrying an open session must reuse it, not place another order. Plain GET `/orders/payment/<order_id>/` redirects to order details without starting payment.
+3. **Successful test card**: On **Stripe's hosted page only**, enter `4242 4242 4242 4242`, a future expiry, and any three-digit CVC. Complete Checkout and return. Expect the server to verify the saved session, show payment as Paid, and leave fulfillment status unchanged (normally Pending). Refresh the return URL: it must not duplicate payment or change the order total. Official guidance: [Stripe testing](https://docs.stripe.com/testing).
+4. **Declined test card**: Start a separate order and use `4000 0000 0000 0002` on Stripe with a future expiry and any three-digit CVC. Expect a decline on Stripe and no Paid status in this app. A decline is not proof that the order should be fulfilled or that its amount should change.
+5. **Leave and retry**: Start another unpaid checkout, use Stripe's back/cancel action, and return with `?cancelled=1`. Expect no automatic Failed/Paid status and no order cancellation. The customer can resume the open session; after that session expires, retry can create a fresh one for the same frozen order amount.
+6. **Webhook without return**: Complete a new test checkout but close the checkout tab before the browser returns to the app. Confirm the CLI forwarded `checkout.session.completed`, then open My Orders separately. Expect the signed webhook to record Paid without advancing fulfillment. A repeat delivery must leave the same final payment state.
+7. **Expiry and cancellation**: For an unpaid, Pending Stripe order with an open session, cancel from My Orders. Expect the session to be expired before the order becomes Cancelled/Not Required, and its old Stripe link to stop accepting payment. If expiry cannot be confirmed, the order must not be cancelled. A paid Stripe order must reject customer cancellation; refunds are not implemented.
+8. **Missing setup**: In an environment without Stripe configuration, expect a clear unavailable/configuration message and no payment recorded. Cash checkout must still work. Do not add or expose credentials just to make an automated test pass.
+9. **FPX online banking**: Apply `orders/0003_stripe_fpx_payment.py`, then place an order using Online Banking / FPX (Stripe Test Mode). The cart's notice explains test banks; Place Order opens Stripe directly. On Stripe choose a test bank and simulate success; expect verified Paid without advancing fulfillment. Repeat with a failed authorization and ensure it is not marked Paid. Never enter real bank credentials. Repeat ownership, admin-override, session-reuse, expiry, and cancellation checks for FPX as well as cards; the inherited FPX test class exercises the same safety suite.
+
+**Security and edge cases (SDK-mocked automated tests)** — from `main/`, run `python manage.py test orders`; these must not contact Stripe:
+- Customer 2 cannot open or submit payment for Customer 1's order (404). An unauthenticated customer must sign in.
+- A customer payment POST without CSRF is rejected; only `/orders/stripe/webhook/` is exempt.
+- Missing/invalid webhook signatures, live keys/sessions, wrong session IDs, wrong amounts/currency, wrong order/account metadata, and incomplete/unpaid sessions cannot mark an order paid. Do not use real live keys to test rejection.
+- A fabricated success URL or another order's `session_id` is not proof of payment. Provider errors leave the order unpaid and show safe feedback.
+- Expired sessions can be retried; repeated session-start requests, returns, and webhook events do not duplicate payment. Cancelled orders cannot start another checkout, and paid Stripe orders cannot be cancelled through the customer action.
+- If fulfillment becomes Completed during an open Checkout, a matching complete/paid return still records Paid without changing Completed. Starting a new Checkout for a completed order remains blocked.
+- Admin Order Detail and Manage Orders POSTs must reject moving a cancelled Stripe order to any different fulfillment status, keep Cancelled/Not Required, and explain that a new order is needed. Cash and legacy status updates remain unchanged.
+- Browser-supplied totals or later menu-price edits cannot change the Checkout amount frozen on the order.
 
 ### Page 8: My Orders Page (`/orders/my-orders/`)
 - **Step 1**: Click "My Orders" in customer navbar.
 - **Expected Result**: Table listing all orders placed by the current customer with Date, Type, Total, Order Status, Payment Status, and Action buttons.
-- **Step 2**: On a pending order, click "Cancel".
-- **Expected Result**: Order status changes to "Cancelled" and unpaid order payment status changes to "Not Required".
+- **Step 2**: On an eligible unpaid, pending order, click "Cancel".
+- **Expected Result**: Order status changes to "Cancelled" and unpaid order payment status changes to "Not Required". For Stripe, the active Checkout Session must expire first; a paid Stripe order cannot be cancelled by the customer.
 - **Step 3**: Click "View Details".
 - **Expected Result**: Navigates to `/orders/order/<id>/` displaying full breakdown.
 
@@ -182,7 +199,7 @@ Take these 17 screenshots for your coursework submission:
 5. `05_customer_login.png`: Sign In form.
 6. `06_cart_view.png`: Shopping cart with quantity increment/decrement controls.
 7. `07_checkout_delivery.png`: Checkout form with delivery address and payment options.
-8. `08_payment_simulation.png`: Demonstration payment simulation gateway with amber banner.
+8. `08_stripe_test_payment.png`: Stripe's hosted sandbox Checkout showing the saved order total and selected card/FPX method; do not expose secrets or personal details. There is no intermediate application payment page.
 9. `09_order_detail.png`: Order breakdown page showing items, unit prices, subtotal, and status.
 10. `10_customer_reservations.png`: Reservation booking form and customer's upcoming bookings table.
 11. `11_customer_profile.png`: Profile information and password change section.
