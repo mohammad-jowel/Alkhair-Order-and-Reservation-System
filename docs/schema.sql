@@ -82,7 +82,6 @@ CREATE TABLE `orders` (
   KEY `orders_account_4fe38e_idx` (`account_id`),
   KEY `orders_table_i_50e4d9_idx` (`table_id`),
   KEY `orders_order_d_6e39a9_idx` (`order_date`),
-  KEY `orders_order_date_20533752` (`order_date`),
   CONSTRAINT `orders_account_id_92f83327_fk_account_account_id` FOREIGN KEY (`account_id`) REFERENCES `account` (`account_id`),
   CONSTRAINT `orders_table_id_15dfbe0a_fk_restaurant_table_table_id` FOREIGN KEY (`table_id`) REFERENCES `restaurant_table` (`table_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

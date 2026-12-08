@@ -90,7 +90,7 @@ class Order(models.Model):
         default='pending'
     )
     total_amount = models.DecimalField(max_digits=10, decimal_places=2)
-    order_date = models.DateTimeField(auto_now_add=True, db_index=True)
+    order_date = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = 'orders'
